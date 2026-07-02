@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# konsole-set-profile — point Konsole at a profile: update the *default* profile
+# for future sessions (persistently in konsolerc AND live in every running
+# Konsole window via D-Bus) and optionally switch all currently-open sessions.
+# Works on Plasma 5 and Plasma 6.
+#
+# The live "default" step is the important one: rewriting konsolerc alone does
+# NOT change what a running Konsole opens for a new tab/window, because each
+# process caches its default. org.kde.konsole.Window.setDefaultProfile fixes it.
+set -euo pipefail
+
+PROG=${0##*/}
+
+usage() {
+    cat >&2 <<EOF
+Usage: $PROG [options] PROFILE_NAME
+
+PROFILE_NAME is the profile name as shown in Konsole (no .profile suffix).
+
+By default this sets the profile as the *default* for new sessions (both in
+konsolerc and in every running Konsole window) AND switches all open sessions.
+
+Options:
+  -d, --default-only   Only set the default for new sessions; leave open
+                       sessions untouched
+  -r, --running-only   Only switch currently-open sessions; do not change the
+                       default profile
+  -q, --quiet          Suppress informational output
+  -h, --help           Show this help
+
+Examples:
+  $PROG 'default dark'
+  $PROG --default-only 'default light'
+  $PROG -r 'Solarized Light'
+EOF
+}
+
+DEFAULT_ONLY=0
+RUNNING_ONLY=0
+QUIET=0
+PROFILE=""
+
+while (( $# )); do
+    case $1 in
+        -d|--default-only) DEFAULT_ONLY=1 ;;
+        -r|--running-only) RUNNING_ONLY=1 ;;
+        -q|--quiet)        QUIET=1 ;;
+        -h|--help)         usage; exit 0 ;;
+        --)                shift; PROFILE=${1:-}; break ;;
+        -*)                printf '%s: unknown option: %s\n' "$PROG" "$1" >&2
+                           usage; exit 2 ;;
+        *)                 PROFILE=$1 ;;
+    esac
+    shift
+done
+
+[[ -n $PROFILE ]] || { printf '%s: PROFILE_NAME required\n' "$PROG" >&2; usage; exit 2; }
+
+if (( DEFAULT_ONLY && RUNNING_ONLY )); then
+    printf '%s: --default-only and --running-only are mutually exclusive\n' "$PROG" >&2
+    exit 2
+fi
+
+log() { (( QUIET )) || printf '%s\n' "$*"; }
+err() { printf '%s: %s\n' "$PROG" "$*" >&2; }
+
+# --- locate the Qt/KDE helper binaries (Plasma 6 first, then Plasma 5) -----
+QDBUS=
+for c in qdbus6 qdbus-qt6 qdbus qdbus-qt5; do
+    command -v "$c" >/dev/null 2>&1 && { QDBUS=$c; break; }
+done
+[[ -n $QDBUS ]] || { err "no qdbus binary found (install qt6-tools/qttools)"; exit 1; }
+
+KWRITECONFIG=
+for c in kwriteconfig6 kwriteconfig5 kwriteconfig; do
+    command -v "$c" >/dev/null 2>&1 && { KWRITECONFIG=$c; break; }
+done
+
+# --- verify the profile exists so we don't silently no-op ------------------
+PROFILE_FILE=
+for d in "${XDG_DATA_HOME:-$HOME/.local/share}/konsole" /usr/share/konsole /usr/local/share/konsole; do
+    if [[ -f "$d/$PROFILE.profile" ]]; then
+        PROFILE_FILE="$d/$PROFILE.profile"
+        break
+    fi
+done
+if [[ -z $PROFILE_FILE ]]; then
+    err "profile not found: '$PROFILE'"
+    err "looked in: ~/.local/share/konsole, /usr/share/konsole, /usr/local/share/konsole"
+    if [[ -d "$HOME/.local/share/konsole" ]]; then
+        err "available local profiles:"
+        for f in "$HOME/.local/share/konsole/"*.profile; do
+            [[ -e $f ]] || continue
+            f=${f##*/}
+            printf '  %s\n' "${f%.profile}" >&2
+        done
+    fi
+    exit 1
+fi
+
+# Enumerate running Konsole D-Bus services (well-known names org.kde.konsole-NNN).
+konsole_services() {
+    "$QDBUS" 2>/dev/null | tr -d ' \t' | grep -E '^org\.kde\.konsole' || true
+}
+
+# --- 1. set the default profile for FUTURE sessions ------------------------
+if (( ! RUNNING_ONLY )); then
+    # (a) persistent default in konsolerc — used by newly launched Konsole
+    #     processes.
+    if [[ -n $KWRITECONFIG ]]; then
+        "$KWRITECONFIG" --file konsolerc \
+                        --group "Desktop Entry" \
+                        --key  "DefaultProfile" "$PROFILE.profile"
+    else
+        # Fallback: minimal in-place edit if kwriteconfig isn't installed.
+        f="$HOME/.config/konsolerc"
+        mkdir -p "$(dirname "$f")"; touch "$f"
+        python3 - "$f" "$PROFILE.profile" <<'PY'
+import configparser, sys
+path, val = sys.argv[1], sys.argv[2]
+cp = configparser.ConfigParser(); cp.optionxform = str
+cp.read(path)
+cp.setdefault("Desktop Entry", {})["DefaultProfile"] = val
+with open(path, "w") as fh:
+    cp.write(fh, space_around_delimiters=False)
+PY
+    fi
+
+    # (b) live default in every running Konsole *window* — this is what makes a
+    #     new tab/window in an ALREADY-running Konsole use the new profile.
+    win_set=0 win_fail=0
+    while IFS= read -r svc; do
+        [[ -n $svc ]] || continue
+        while IFS= read -r win; do
+            [[ -n $win ]] || continue
+            if "$QDBUS" "$svc" "$win" setDefaultProfile "$PROFILE" >/dev/null 2>&1; then
+                (( ++win_set ))
+            else
+                (( ++win_fail ))
+            fi
+        done < <("$QDBUS" "$svc" 2>/dev/null | grep -E '^/Windows/[0-9]+$' || true)
+    done < <(konsole_services)
+
+    if (( win_fail )); then
+        log "default profile set to '$PROFILE' (konsolerc; $win_set window(s) live, $win_fail failed)"
+    else
+        log "default profile set to '$PROFILE' (konsolerc; $win_set running window(s))"
+    fi
+fi
+
+# --- 2. switch every currently-open session over D-Bus ---------------------
+if (( ! DEFAULT_ONLY )); then
+    mapfile -t services < <(konsole_services)
+    if (( ${#services[@]} == 0 )); then
+        log "no running Konsole instances"
+    else
+        switched=0 failed=0
+        for svc in "${services[@]}"; do
+            mapfile -t sessions < <(
+                "$QDBUS" "$svc" 2>/dev/null | grep -E '^/Sessions/[0-9]+$'
+            )
+            for s in "${sessions[@]}"; do
+                if "$QDBUS" "$svc" "$s" setProfile "$PROFILE" >/dev/null 2>&1; then
+                    (( ++switched ))
+                else
+                    (( ++failed ))
+                fi
+            done
+        done
+        if (( failed )); then
+            log "switched $switched open session(s); $failed failed"
+        else
+            log "switched $switched open session(s)"
+        fi
+    fi
+fi

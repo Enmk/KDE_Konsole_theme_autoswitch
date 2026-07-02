@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# konsole-theme-sync — listen for system color-scheme changes via the XDG
+# Desktop Portal and switch the Konsole profile (default + running sessions)
+# accordingly. Intended to run as a user systemd service.
+set -euo pipefail
+
+PROG=${0##*/}
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/konsole-theme-sync.conf"
+
+if [[ ! -f $CONF ]]; then
+    cat >&2 <<EOF
+$PROG: config not found: $CONF
+create it with:
+  light_profile=YourLightProfileName
+  dark_profile=YourDarkProfileName
+EOF
+    exit 1
+fi
+
+# shellcheck disable=SC1090
+. "$CONF"
+: "${light_profile:?light_profile not set in $CONF}"
+: "${dark_profile:?dark_profile not set in $CONF}"
+
+# Locate the companion switcher: same dir first, then PATH.
+HERE=$(cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)
+if   [[ -x "$HERE/konsole-set-profile" ]]; then SET=$HERE/konsole-set-profile
+elif command -v konsole-set-profile >/dev/null 2>&1; then SET=$(command -v konsole-set-profile)
+else echo "$PROG: konsole-set-profile not found" >&2; exit 1
+fi
+
+log() { printf '[%(%F %T)T] %s\n' -1 "$*"; }
+
+apply() {
+    local mode=$1 prof
+    case $mode in
+        dark)  prof=$dark_profile  ;;
+        light) prof=$light_profile ;;
+        *)     return 0 ;;
+    esac
+    log "color-scheme=$mode -> profile=$prof"
+    "$SET" --quiet "$prof" || log "warning: switch failed"
+}
+
+# Read the current portal value once at startup so we sync immediately.
+current_scheme() {
+    local out
+    out=$(gdbus call --session \
+            --dest        org.freedesktop.portal.Desktop \
+            --object-path /org/freedesktop/portal/desktop \
+            --method      org.freedesktop.portal.Settings.Read \
+            org.freedesktop.appearance color-scheme 2>/dev/null) || return 1
+    case $out in
+        *"uint32 1"*) echo dark  ;;
+        *"uint32 2"*) echo light ;;
+        *)            echo none  ;;
+    esac
+}
+
+init=$(current_scheme || echo none)
+if [[ $init != none ]]; then
+    apply "$init"
+else
+    log "no initial color-scheme preference"
+fi
+
+log "listening for color-scheme changes..."
+
+# stdbuf forces line-buffered stdout from gdbus so 'read' wakes per signal.
+stdbuf -oL gdbus monitor --session \
+    --dest        org.freedesktop.portal.Desktop \
+    --object-path /org/freedesktop/portal/desktop \
+| while IFS= read -r line; do
+    case $line in
+        *SettingChanged*org.freedesktop.appearance*color-scheme*)
+            case $line in
+                *"uint32 1"*) apply dark  ;;
+                *"uint32 2"*) apply light ;;
+                # uint32 0 = "no preference" — leave current profile alone
+            esac
+            ;;
+    esac
+done
+
+# If we get here, gdbus exited; let systemd restart us.
+log "monitor stream closed; exiting"
+exit 1

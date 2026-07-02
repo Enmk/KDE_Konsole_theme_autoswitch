@@ -1,0 +1,16 @@
+[Unit]
+Description=Konsole profile auto-switch on color-scheme change
+Documentation=https://github.com/enmk/konsole-theme-sync
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+# Package installs the binary to /usr/bin; the local install.sh rewrites this
+# to point at the chosen --prefix (e.g. %h/.local/bin).
+ExecStart=/usr/bin/konsole-theme-sync
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target
