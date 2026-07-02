@@ -1,0 +1,14 @@
+# Build artifacts
+/dist/
+*.deb
+*.rpm
+*.tar.zst
+*.pkg.tar.*
+
+# Downloaded tooling
+/.tools/
+
+# Editor / OS cruft
+*.swp
+*~
+.DS_Store
