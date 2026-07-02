@@ -1,0 +1,75 @@
+# nfpm configuration — build .deb and .rpm with:
+#   nfpm package -f packaging/nfpm.yaml -p deb -t dist/
+#   nfpm package -f packaging/nfpm.yaml -p rpm -t dist/
+# See https://nfpm.goreleaser.com/configuration/
+name: konsole-theme-sync
+arch: all
+platform: linux
+version: "0.1.0"
+release: "1"
+section: utils
+priority: optional
+maintainer: Vasily Nemkov <v.nemkov@gmail.com>
+homepage: https://github.com/enmk/konsole-theme-sync
+license: MIT
+description: |
+  Sync Konsole profile with the desktop light/dark color scheme.
+  A user systemd service listens for XDG Desktop Portal color-scheme changes
+  and switches the Konsole profile — including the default profile of every
+  running Konsole window, so new tabs and windows match the current theme.
+
+# Hard requirement kept minimal so the package installs anywhere; the KDE/Qt
+# helpers are pulled as weak deps (installed by default, but not blocking).
+depends:
+  - bash
+
+contents:
+  - src: bin/konsole-set-profile
+    dst: /usr/bin/konsole-set-profile
+    file_info:
+      mode: 0755
+  - src: bin/konsole-theme-sync
+    dst: /usr/bin/konsole-theme-sync
+    file_info:
+      mode: 0755
+  - src: systemd/konsole-theme-sync.service
+    dst: /usr/lib/systemd/user/konsole-theme-sync.service
+    file_info:
+      mode: 0644
+  - src: config/konsole-theme-sync.conf
+    dst: /etc/xdg/konsole-theme-sync.conf
+    type: "config|noreplace"
+    file_info:
+      mode: 0644
+  - src: "profiles/*.profile"
+    dst: /usr/share/konsole/
+    file_info:
+      mode: 0644
+  - src: "profiles/*.colorscheme"
+    dst: /usr/share/konsole/
+    file_info:
+      mode: 0644
+  - src: README.md
+    dst: /usr/share/doc/konsole-theme-sync/README.md
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/doc/konsole-theme-sync/LICENSE
+    file_info:
+      mode: 0644
+
+scripts:
+  postinstall: packaging/scripts/postinstall.sh
+  preremove: packaging/scripts/preremove.sh
+
+overrides:
+  deb:
+    recommends:
+      - qt6-tools      # qdbus6
+      - libkf6config-bin  # kwriteconfig6
+      - libglib2.0-bin    # gdbus
+  rpm:
+    recommends:
+      - qt6-qttools    # qdbus6
+      - kf6-kconfig    # kwriteconfig6
+      - glib2          # gdbus

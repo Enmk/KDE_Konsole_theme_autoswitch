@@ -5,12 +5,27 @@
 set -euo pipefail
 
 PROG=${0##*/}
-CONF="${XDG_CONFIG_HOME:-$HOME/.config}/konsole-theme-sync.conf"
 
-if [[ ! -f $CONF ]]; then
+# Resolve the config using the XDG search order: the per-user dir first
+# (~/.config), then the system dirs from XDG_CONFIG_DIRS (default /etc/xdg).
+# This lets a distro package ship a system default in /etc/xdg while users
+# override it in ~/.config.
+find_config() {
+    local name=konsole-theme-sync.conf d
+    local dirs=("${XDG_CONFIG_HOME:-$HOME/.config}")
+    local IFS=:
+    read -ra sys <<< "${XDG_CONFIG_DIRS:-/etc/xdg}"
+    dirs+=("${sys[@]}")
+    for d in "${dirs[@]}"; do
+        [[ -n $d && -f "$d/$name" ]] && { printf '%s\n' "$d/$name"; return 0; }
+    done
+    return 1
+}
+
+if ! CONF=$(find_config); then
     cat >&2 <<EOF
-$PROG: config not found: $CONF
-create it with:
+$PROG: config not found in \$XDG_CONFIG_HOME or \$XDG_CONFIG_DIRS
+create ${XDG_CONFIG_HOME:-$HOME/.config}/konsole-theme-sync.conf with:
   light_profile=YourLightProfileName
   dark_profile=YourDarkProfileName
 EOF
