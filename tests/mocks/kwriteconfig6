@@ -1,0 +1,5 @@
+#!/bin/sh
+# Mock of kwriteconfig6 for konsole-theme-sync tests: just record the call.
+: "${MOCK_CALL_LOG:=/tmp/mock-calls.log}"
+printf 'kwriteconfig6 %s\n' "$*" >> "$MOCK_CALL_LOG"
+exit 0

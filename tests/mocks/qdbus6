@@ -1,0 +1,21 @@
+#!/bin/sh
+# Mock of qdbus6 for konsole-theme-sync tests: log every call and emulate just
+# enough of Konsole's D-Bus object tree so konsole-set-profile has something to
+# talk to. Set MOCK_CALL_LOG to capture the calls.
+: "${MOCK_CALL_LOG:=/tmp/mock-calls.log}"
+printf 'qdbus6 %s\n' "$*" >> "$MOCK_CALL_LOG"
+
+case $# in
+    0)  # service list
+        printf 'org.freedesktop.DBus\n'
+        printf 'org.kde.konsole-1\n'
+        ;;
+    1)  # object paths for a service
+        printf '/Windows/1\n'
+        printf '/Sessions/1\n'
+        printf '/Sessions/2\n'
+        ;;
+    *)  # a method call (setDefaultProfile / setProfile / ...) — just succeed
+        exit 0
+        ;;
+esac
